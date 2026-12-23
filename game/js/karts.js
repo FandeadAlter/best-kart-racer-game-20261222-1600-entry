@@ -210,8 +210,16 @@ PMG.kartEffects = function (kart, rng) {
     PMG.spawnParticle(bx, by, Math.cos(a) * 260, Math.sin(a) * 260,
       0.32, 9 + rng() * 7, rng() < 0.5 ? '#ff7043' : '#ffd54f', -14);
   } else if (kart.drifting) {
+    const boostReady = kart.driftCharge > 0.45;
     PMG.spawnParticle(bx, by, (rng() - 0.5) * 60, (rng() - 0.5) * 60,
-      0.55, 6 + rng() * 5, kart.driftCharge > 0.45 ? '#4fe3c1' : '#cfc8ff', 16);
+      0.55, 6 + rng() * 5, boostReady ? '#4fe3c1' : '#cfc8ff', 16);
+    // Once the drift can pay out a boost, throw a second gold spark off the
+    // rear tyre so the release moment is readable without watching the HUD.
+    if (boostReady) {
+      const kick = kart.angle + Math.PI + (rng() - 0.5) * 0.9;
+      PMG.spawnParticle(bx, by, Math.cos(kick) * 150, Math.sin(kick) * 150,
+        0.28, 3 + rng() * 3, '#ffd54f', -6);
+    }
   }
 };
 
