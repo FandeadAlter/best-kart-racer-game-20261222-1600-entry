@@ -1,1 +1,18 @@
-[{"name":"01-cover-race.jpg","query":"?demo=1&scene=race"},{"name":"02-starting-grid.jpg","query":"?demo=1&scene=grid"},{"name":"03-item-boost.jpg","query":"?demo=1&scene=item"},{"name":"04-finish-results.jpg","query":"?demo=1&scene=finish"}]
+[
+  {
+    "name": "01-cover-race.jpg",
+    "query": "?demo=1&scene=race"
+  },
+  {
+    "name": "02-starting-grid.jpg",
+    "query": "?demo=1&scene=grid"
+  },
+  {
+    "name": "03-item-boost.jpg",
+    "query": "?demo=1&scene=item"
+  },
+  {
+    "name": "04-finish-results.jpg",
+    "query": "?demo=1&scene=finish"
+  }
+]
