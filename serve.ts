@@ -1,72 +1,103 @@
-// A tiny static server for game/ (Node 22, standard library only), so an entry can be played
-// locally without a build step: `node serve.ts` serves game/ on http://localhost:8080.
-// It sends the MIME types a browser game needs, refuses any path outside game/, and otherwise
-// does nothing clever: this is a development convenience, not a web server for the internet.
-import { createReadStream, statSync } from 'node:fs';
-import { createServer } from 'node:http';
-import { extname, join, normalize, resolve, sep } from 'node:path';
+// Pasar Malam GP local preview server.
+//
+// The whole game is plain files under game/, so previewing it only needs
+// something that hands those files to a browser with sensible content types.
+// Run `node serve.ts` (optionally `--port 9000`) and open the printed URL.
+// It binds to loopback only and refuses to wander outside game/.
+
+import { readFile } from 'node:fs/promises';
+import { createServer, type ServerResponse } from 'node:http';
+import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = resolve(fileURLToPath(new URL('./game', import.meta.url)));
-const args = process.argv.slice(2);
-const portIndex = args.indexOf('--port');
-const requested = portIndex === -1 ? 8080 : Number(args[portIndex + 1]);
-const port = Number.isInteger(requested) && requested > 0 && requested < 65536 ? requested : 8080;
+const gameDir = fileURLToPath(new URL('./game/', import.meta.url));
 
-const MIME: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.jpeg': 'image/jpeg',
-  '.gif': 'image/gif',
-  '.webp': 'image/webp',
-  '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon',
-  '.woff2': 'font/woff2',
-  '.glb': 'model/gltf-binary',
-  '.gltf': 'model/gltf+json',
-  '.bin': 'application/octet-stream',
-  '.wasm': 'application/wasm',
-  '.wav': 'audio/wav',
-  '.mp3': 'audio/mpeg',
-  '.ogg': 'audio/ogg',
-  '.txt': 'text/plain; charset=utf-8',
-};
+// Extension -> Content-Type for everything a static canvas game might ship.
+const contentTypes = new Map<string, string>([
+  ['.html', 'text/html; charset=utf-8'],
+  ['.css', 'text/css; charset=utf-8'],
+  ['.js', 'text/javascript; charset=utf-8'],
+  ['.mjs', 'text/javascript; charset=utf-8'],
+  ['.json', 'application/json; charset=utf-8'],
+  ['.txt', 'text/plain; charset=utf-8'],
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.gif', 'image/gif'],
+  ['.webp', 'image/webp'],
+  ['.svg', 'image/svg+xml'],
+  ['.ico', 'image/x-icon'],
+  ['.woff2', 'font/woff2'],
+  ['.wasm', 'application/wasm'],
+  ['.glb', 'model/gltf-binary'],
+  ['.gltf', 'model/gltf+json'],
+  ['.bin', 'application/octet-stream'],
+  ['.wav', 'audio/wav'],
+  ['.mp3', 'audio/mpeg'],
+  ['.ogg', 'audio/ogg'],
+]);
 
-createServer((request, response) => {
-  const url = new URL(request.url ?? '/', 'http://localhost');
-  let pathname: string;
+function pickPort(argv: string[]): number {
+  const fallback = 8080;
+  let raw: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--port') raw = argv[i + 1];
+    else if (argv[i].startsWith('--port=')) raw = argv[i].slice('--port='.length);
+  }
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 65535 ? parsed : fallback;
+}
+
+type Lookup =
+  | { kind: 'file'; diskPath: string }
+  | { kind: 'refuse'; status: number; message: string };
+
+// Turn a request target into a path inside gameDir, or explain why not.
+function lookup(rawUrl: string | undefined): Lookup {
+  let decoded: string;
   try {
-    pathname = decodeURIComponent(url.pathname);
+    decoded = decodeURIComponent(new URL(rawUrl ?? '/', 'http://127.0.0.1').pathname);
   } catch {
-    response.writeHead(400).end('bad request');
+    return { kind: 'refuse', status: 400, message: 'bad request' };
+  }
+  const wanted = decoded.endsWith('/') ? `${decoded}index.html` : decoded;
+  // Resolve relative to gameDir ('.' + '/js/main.js'), then verify containment
+  // so '../serve.ts' style requests can never escape the game folder.
+  const diskPath = resolve(gameDir, `.${wanted}`);
+  const root = resolve(gameDir);
+  if (diskPath !== root && !diskPath.startsWith(root + sep)) {
+    return { kind: 'refuse', status: 403, message: 'forbidden' };
+  }
+  return { kind: 'file', diskPath };
+}
+
+function refuse(res: ServerResponse, status: number, message: string): void {
+  res.writeHead(status, { 'content-type': 'text/plain; charset=utf-8' });
+  res.end(message);
+}
+
+const port = pickPort(process.argv.slice(2));
+
+createServer(async (req, res) => {
+  const found = lookup(req.url);
+  if (found.kind === 'refuse') {
+    refuse(res, found.status, found.message);
     return;
   }
-  if (pathname.endsWith('/')) pathname += 'index.html';
-  const file = resolve(join(root, normalize(pathname)));
-  if (file !== root && !file.startsWith(root + sep)) {
-    response.writeHead(403).end('forbidden');
-    return;
-  }
-  let size: number;
+  let bytes: Buffer;
   try {
-    const stats = statSync(file);
-    if (!stats.isFile()) throw new Error('not a file');
-    size = stats.size;
+    bytes = await readFile(found.diskPath);
   } catch {
-    response.writeHead(404).end('not found');
+    // Missing file, or a directory requested without a trailing slash.
+    refuse(res, 404, 'not found');
     return;
   }
-  response.writeHead(200, {
-    'content-type': MIME[extname(file).toLowerCase()] ?? 'application/octet-stream',
-    'content-length': size,
+  res.writeHead(200, {
+    'content-type': contentTypes.get(extname(found.diskPath).toLowerCase()) ?? 'application/octet-stream',
+    'content-length': bytes.length,
     'cache-control': 'no-store',
   });
-  createReadStream(file).pipe(response);
+  res.end(bytes);
 }).listen(port, '127.0.0.1', () => {
-  console.log(`game/ is on http://localhost:${port}`);
+  console.log(`Pasar Malam GP preview: http://localhost:${port}/  (serving game/)`);
 });
